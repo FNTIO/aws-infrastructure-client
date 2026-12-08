@@ -86,11 +86,41 @@ loading that deployment's real web app in its own isolated session.
   quit, even one a crashed run created; personal tailnets never match those
   hosts. OS shutdown is never blocked. A second copy just focuses the
   running one (single-instance lock).
-- **Sessions survive relaunches.** Session partitions are keyed by the
-  backend's stable registry id, so quit + relaunch inside the 12h window
-  stays signed in; partitions no longer in the registry are swept at
-  startup. The shell clears the partition's *HTTP cache* (never storage)
-  before loading a tab, so a relaunch always fetches the current bundle.
+- **Sessions survive relaunches; a deployment keeps one partition.** Each
+  deployment gets one session partition, chosen at its first connect and
+  recorded in both the registry row and the recents row (`partitions.js`).
+  Quit + relaunch inside the 12h window stays signed in. Closing a tab
+  clears the partition's storage at once (tokens, cookies, local storage)
+  but keeps the partition, and the next connect to that deployment reuses
+  it under a new tab id, after waiting for that clear to finish (at most
+  five seconds, so a clear that hangs cannot keep the tab from opening).
+  The reason is macOS passkeys: see "Passkeys (per platform)". Partitions
+  that neither a saved tab nor a recents row names are swept at startup.
+  That is how **Forget** ends one, and also what happens to a closed
+  deployment that has dropped off the 20 most recent: its recents row is
+  gone, so its next connect starts a new partition. A partition is never
+  shared by two live tabs, and a name on disk that is not of the app's own
+  form (`b<digits>`) is ignored.
+  The shell clears the partition's *HTTP cache* (never storage) before
+  loading a tab, so a relaunch always fetches the current bundle.
+- **The bar under the tabs.** A tab has no browser controls, so the shell
+  supplies the two a person can get stuck without. `away.js` is the rule,
+  main decides and moves the page below the bar (`BAR_HEIGHT` in main.js
+  must match `#bar` in shell.html), and shell.js only holds the wording.
+  *Back to sign-in*: a federated sign-in loads the identity provider's page
+  inside the tab; while the active tab's page is off its deployment's own
+  origin (a provider's host, the hosted sign-in domain, or such a page that
+  failed to load) the bar offers **← Back to sign-in**, which loads the
+  deployment's address again rather than stepping back through history
+  (that would replay the provider's redirects). *Try again*: when a load of
+  the deployment's own page fails after the tab's first load (a deep link,
+  a reload, Back while the deployment cannot be reached) the bar offers
+  **↻ Try again**, which loads the failed address again; a first load that
+  fails is the connect flow's error, as before. While either form shows,
+  page titles do not rename the tab: they are the provider's or an error
+  page's, and the name is written to the registry, recents and the tray.
+  The bar belongs to the shell, and main takes its message from the shell's
+  own webContents only, for the active tab only.
 - **App-only by capability.** Only the Electron preload exposes
   `window.infraDesktop`; in a browser the same web app has no fs access.
 - **HTTPS-only.** Backends must be `https://` (`http://localhost` allowed for
@@ -169,9 +199,10 @@ expiration.
   userData folder, 20 rows, newest first, one per origin) keeps every
   deployment connected at least once, and the connect screen lists the ones
   not open as a tab under **Recently connected** — click to reconnect (a
-  saved-but-unreachable one keeps its registry id, so its login session
-  survives), ✕ → native confirm → the row is gone, and so is its unreachable
-  tab if it had one. Only that ✕ removes a row. Logout drops that backend's entries with its
+  saved-but-unreachable one keeps its registry id and its partition, so its
+  login session survives), ✕ → native confirm → the row is gone, and so is its unreachable
+  tab if it had one. Besides that ✕, only the 20-row cap drops a row (the
+  oldest). Logout drops that backend's entries with its
   profiles. With several backends, the menu-bar countdown is prefixed with
   the project whose renewal is soonest-late.
 - **Session row.** The page passes when its sign-in ends over
@@ -411,7 +442,12 @@ Troubleshooting:
 - **Closing a tab doesn't lose the address** — the ＋ button's connect screen
   lists every deployment you connected to before under **Recently
   connected**; click one to reconnect, or its ✕ (and confirm) to forget it
-  for good.
+  for good. Closing a tab signs you out of it, but a passkey you added in
+  the app for that deployment still works after you reconnect. Forgetting
+  the deployment ends that: on macOS its passkeys stop working in the app
+  (the confirmation says so) and you add new ones after connecting again.
+  The same holds for a closed deployment once 20 others have been connected
+  after it.
 - **AWS console** — opens in the system browser, which by default keeps ONE
   console session. One-time fix: AWS console account menu → **Turn on
   multi-session** (up to 5 concurrent; see frontend/README.md "Opening the
@@ -474,6 +510,8 @@ unchanged.
 | `credentials-writer.js` | Serialized `~/.aws/credentials` writer + rename/cleanup |
 | `registry.js` | Persist connected backends across launches |
 | `recents.js` | Remember every deployment connected at least once (the connect screen's "Recently connected" list) |
+| `partitions.js` | Which session partition a connect uses and which the launch sweep keeps |
+| `away.js` | Which bar a tab gets: off its deployment's own pages (Back to sign-in) or a failed page (Try again) |
 | `preload.js` | The safe `window.infraDesktop` bridge |
 | `shell.html` / `shell.js` | Outer chrome: tab bar + first-run connect; rasterizes tray artwork |
 | `tray.js` | Menu-bar freshness indicator + pre-expiry notifications |
@@ -734,10 +772,22 @@ The frontend gates passkey sign-in/management on
   iCloud passkeys — a user enrolls one per Mac, and browsers on that Mac
   can't see it (nor the app theirs); the login page tells that apart from a
   cancel via a device-local record (frontend/README.md "Passkeys are per
-  browser/app"). Verify on a signed install:
+  browser/app"). Electron also keeps a per-session metadata secret
+  (`electron.webauthn.touchid.metadata_secret` in the partition's
+  `Preferences`), so a passkey is usable only from the partition it was
+  added in. That is why a deployment keeps one partition across close and
+  reconnect (`partitions.js`): through 0.9.0 a reconnect minted a new
+  partition, and the passkey stayed listed under Passkeys but could never
+  sign in again. A passkey cut off that way, or by **Forget**, is removed
+  under Passkeys and added again; its keychain item stays behind. That
+  device-local record is cleared with the tab's login storage, so the
+  first passkey attempt after a reopen, if cancelled, can show the "no
+  passkey in this app" message once. Verify on a signed install:
   Passkeys → "Add passkey" opens the Touch ID sheet; sign out → passkey
-  sign-in lands in the app. Verified working 2026-09-03 on a signed local
-  0.1.0 build.
+  sign-in lands in the app; close the tab, reopen it from **Recently
+  connected** → passkey sign-in still lands in the app. Verified working
+  2026-09-03 on a signed local 0.1.0 build (the close-and-reopen step was
+  added with #118).
 - **Linux — gated off** (unvalidated).
 - **Every platform**: the Passkeys dialog shows **Open in your browser**,
   which opens the same dialog on the web site for a passkey that belongs to

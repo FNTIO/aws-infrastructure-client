@@ -947,6 +947,23 @@ User-facing:
   tunnel found up at launch that this shell run never started (the shell
   reports `ownedThisRun`; tailscaled outlives a crash, a reboot or a quit
   whose logout timed out) is dropped instead of adopted as Connected.
+- **The reachable list refreshes when access changes** (#116) —
+  `ResourcesStore` (the pill's "nothing granted" state and the Network page
+  read it) is loaded by the first pill hover or a Network page visit, and
+  `refresh()` refetches it afterwards from two places. The
+  `resourcesRefreshInterceptor` brackets every changing call to `/api/admin/`
+  (an admin's own grant, group edit or delete; the admin pages reload only
+  their own lists) and the store refetches once the last call of a run has
+  answered. `NotificationsStore` asks when its poll brings a mark a feed has
+  not shown before (`resourceAccessMarks`: a resource or bundle notice, a
+  decided resource request, a lapsed timed grant; each feed's first answer is
+  its baseline). `refresh()` never does the first load, settles a burst into
+  one fetch, keeps the list on a failure and tries once more five seconds
+  later. Sign-out (`stopPolling`) resets the list and the marks, since both
+  stores outlive the session. A new admin route needs nothing; a new kind of
+  feed item that changes resource access needs a mark. Shares are not
+  covered: `SharesStore` polls only while the Network page is open, so the
+  shares half of "nothing granted" can still be stale away from that page.
 - **Network setup & failures** (`core/network/`) — the sidebar pill is the
   VPN control (desktop only). "Set up network" opens a guided dialog
   (`network-setup-dialog.component.ts`) whose step (install → open Tailscale
